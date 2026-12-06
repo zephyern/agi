@@ -60,7 +60,9 @@ interpreters.
 | Sierra AGI demo pack 4     |   Yes    |       |            |                      |
 
 Sound follows the machine: emulated Paula on the Amiga, Ensoniq wavetable on the IIgs, and the Tandy
-chip or PC speaker on a PC. **Settings → Advanced… → Sound chip** picks the PC one. The picture
+chip or PC speaker on a PC. **Settings → Advanced… → Sound chip** picks the PC one. Two arrows
+pressed together walk the diagonal, as Home, Page Up, Page Down and End do; **Settings → Advanced… →
+Arrow diagonals** turns that off. The picture
 fills the frame its original monitor showed: 4:3 for a PC, IIgs or NTSC Amiga game, a little wider
 for a PAL Amiga. Turn off **Settings → Original proportions** for square pixels. On a phone, a tap on
 the picture of a PC game presses the arrow pointing from the hero toward it, as the touch arrows do;
