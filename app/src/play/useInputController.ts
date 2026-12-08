@@ -25,8 +25,6 @@ export interface InputController {
   sendKey(code: number, sessionId?: number, pointer?: boolean): void;
   sendJoystick(sample: JoystickSample | null): void;
   sendClick(x: number, y: number, sessionId?: number): void;
-  /** A touch tap on the picture of a game without click-to-walk: walk toward it. */
-  sendTapWalk(x: number, y: number): void;
   /** An Amiga menu strip event at a screen pixel; a sticky open is the touch/keyboard access. */
   sendMenu(op: MenuOp, x: number, y: number, sticky?: boolean): void;
 }
@@ -82,12 +80,6 @@ export function useInputController(options: InputControllerOptions): InputContro
     } satisfies WorkerInbound);
   }
 
-  function sendTapWalk(x: number, y: number): void {
-    const worker = options.getWorker();
-    if (!worker) return;
-    worker.postMessage({ type: "tapWalk", x, y } satisfies WorkerInbound);
-  }
-
   function sendMenu(op: MenuOp, x: number, y: number, sticky = false): void {
     const worker = options.getWorker();
     if (!worker) return;
@@ -114,7 +106,6 @@ export function useInputController(options: InputControllerOptions): InputContro
     sendDirection,
     sendKey,
     sendClick,
-    sendTapWalk,
     sendMenu,
   };
 }
