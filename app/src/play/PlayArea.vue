@@ -77,7 +77,6 @@ const {
   sendDirection,
   sendKey,
   sendClick,
-  sendTapWalk,
   sendMenu,
   sendJoystick,
   submitPrompt,
@@ -703,19 +702,6 @@ function onScreenClick(ev: MouseEvent): void {
       sendScreenClick(ev);
       return;
     }
-    // Games without click-to-walk: a tap on the picture presses the arrow
-    // pointing from the hero toward it (README, "On a phone, a tap on the
-    // picture"); the worker drops it if the game isn't taking movement.
-    if (
-      screenClickMove.value === "none" &&
-      state.inputEnabled &&
-      !state.waitingForKey &&
-      !state.textMode &&
-      !hasKeyPrompt.value
-    ) {
-      sendScreenTapWalk(ev);
-      return;
-    }
     // A tap is Enter, which wakes have.key() on title screens and prompts —
     // or, on a "press any key" screen whose script maps Enter, the key the
     // hint names instead.
@@ -769,13 +755,6 @@ function sendScreenClick(ev: MouseEvent): void {
     return;
   const point = screenFramePoint(ev.clientX, ev.clientY);
   if (point) sendClick(point.x, point.y);
-}
-
-/** A tap that walks the hero toward it on a game without click-to-walk. */
-function sendScreenTapWalk(ev: MouseEvent): void {
-  if (state.walkthrough.active || state.paused || agentBlocksGame.value) return;
-  const point = screenFramePoint(ev.clientX, ev.clientY);
-  if (point) sendTapWalk(point.x, point.y);
 }
 
 let pendingInputFocus: Element | null | undefined;

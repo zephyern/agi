@@ -64,9 +64,7 @@ chip or PC speaker on a PC. **Settings → Advanced… → Sound chip** picks th
 pressed together walk the diagonal, as Home, Page Up, Page Down and End do; **Settings → Advanced… →
 Arrow diagonals** turns that off. The picture
 fills the frame its original monitor showed: 4:3 for a PC, IIgs or NTSC Amiga game, a little wider
-for a PAL Amiga. Turn off **Settings → Original proportions** for square pixels. On a phone, a tap on
-the picture of a PC game presses the arrow pointing from the hero toward it, as the touch arrows do;
-tap that way again to stop. Mouse clicks walk the
+for a PAL Amiga. Turn off **Settings → Original proportions** for square pixels. Mouse clicks walk the
 hero on the Amiga and IIgs. Connected gamepads follow the game's own joystick controls, and on a
 phone, **Keys** offers function, modified letter and fire-button keys. **Full screen** under the
 game fills the monitor with it, in browsers that allow full screen. Amiga and IIgs games use
