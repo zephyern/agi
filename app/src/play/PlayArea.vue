@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { pointerFrame } from "../ui/frameTask.ts";
+import { frameTask, pointerFrame } from "../ui/frameTask.ts";
 import {
   computed,
   defineAsyncComponent,
@@ -29,18 +29,30 @@ import { usePresentation } from "./usePresentation.ts";
 import { useShellBridge } from "../shell/shellBridge.ts";
 import { crtFramePixel, crtFramePoint } from "../three/crtAmount.ts";
 import { displayAspect, stageScreenWidth } from "./viewportLayout.ts";
-import {
-  FULLSCREEN_CHANGE_EVENTS,
-  fullscreenSupported,
-  isFullscreen,
-  toggleFullscreen,
-} from "./fullscreen.ts";
 import UiButton from "../ui/UiButton.vue";
 import { FRAME_HEIGHT, FRAME_WIDTH } from "../render/composite.ts";
 import { amigaPointerCursor } from "./amigaPointer.ts";
 import type { ModalKind } from "../engine/useEngine.ts";
 import { modalWaitsOnClock } from "../engine/useEngineTypes.ts";
 import { movementDirection, touchKeyLabels } from "./gameControls.ts";
+import { CHORD_WINDOW_MS, createMovementDriver } from "./movementChordMachine.ts";
+import { useArrowDiagonals } from "../settings/arrowDiagonals.ts";
+import {
+  TITLE_BAR_BOTTOM,
+  createScreenPointerState,
+  screenPointerCancel,
+  screenPointerClick,
+  screenPointerContextMenu,
+  screenPointerDown,
+  screenPointerLongPressMoved,
+  screenPointerLongPressTimeout,
+  screenPointerLostCapture,
+  screenPointerModeChange,
+  screenPointerMoveRole,
+  screenPointerUp,
+  type ScreenPointerContext,
+  type ScreenPointerEffect,
+} from "./screenPointerMachine.ts";
 import { PROFILES, type ProfileId } from "../../../src/runtime/profile.ts";
 import {
   AGI_KEY,
@@ -50,8 +62,6 @@ import {
   type JoystickSample,
 } from "../../../src/runtime/keys.ts";
 import { GLYPH_CURSOR, TEXT_COLS } from "../../../src/runtime/textSurface.ts";
-import { createArrowChords } from "./arrowChords.ts";
-import { useArrowDiagonals } from "../settings/arrowDiagonals.ts";
 import { pcClickWalks, useClickWalk } from "../settings/clickWalk.ts";
 
 const props = defineProps<{
@@ -145,9 +155,20 @@ function readKeyboard(): void {
     (active === inputEl.value ||
       (!props.inspectorDocked && !(active instanceof Element && active.closest(PAGE_CONTROLS))));
 }
+let focusMoveTimer: ReturnType<typeof setTimeout> | null = null;
+function clearFocusMoveTimer(): void {
+  if (focusMoveTimer !== null) {
+    clearTimeout(focusMoveTimer);
+    focusMoveTimer = null;
+  }
+}
 /** Focus moves out of one element before it lands on the next; read after both. */
 function onFocusMove(): void {
-  setTimeout(readKeyboard, 0);
+  clearFocusMoveTimer();
+  focusMoveTimer = setTimeout(() => {
+    focusMoveTimer = null;
+    readKeyboard();
+  }, 0);
 }
 let gamepadTimer: ReturnType<typeof setInterval> | null = null;
 /** The last sample posted; the worker hears only changes, never a 60 Hz stream. */
@@ -205,21 +226,28 @@ onMounted(() => {
   window.addEventListener("blur", onFocusMove);
   window.addEventListener("blur", releaseGamepad);
   document.addEventListener("visibilitychange", releaseGamepad);
-  window.addEventListener("blur", onScreenPointerCancel);
-  document.addEventListener("visibilitychange", onScreenPointerCancel);
+  window.addEventListener("blur", resetScreenPointer);
+  document.addEventListener("visibilitychange", resetScreenPointer);
+  window.addEventListener("pointerup", onWindowPointerEnd);
+  window.addEventListener("pointercancel", onWindowPointerEnd);
   gamepadTimer = setInterval(pollGamepad, 1000 / 60);
   readKeyboard();
 });
 onBeforeUnmount(() => {
-  clearLongPress();
-  if (moveFrame) window.cancelAnimationFrame(moveFrame);
+  clearFocusMoveTimer();
+  movementDriver.dispose();
+  resetScreenPointer();
+  clearLongPressTimer();
+  screenMoveTask.cancel();
   // The next game screen mounts its own canvas and stage.
   presentation.closeScreen();
   releaseGamepad();
   window.removeEventListener("blur", releaseGamepad);
   document.removeEventListener("visibilitychange", releaseGamepad);
-  window.removeEventListener("blur", onScreenPointerCancel);
-  document.removeEventListener("visibilitychange", onScreenPointerCancel);
+  window.removeEventListener("blur", resetScreenPointer);
+  document.removeEventListener("visibilitychange", resetScreenPointer);
+  window.removeEventListener("pointerup", onWindowPointerEnd);
+  window.removeEventListener("pointercancel", onWindowPointerEnd);
   if (gamepadTimer !== null) {
     clearInterval(gamepadTimer);
     gamepadTimer = null;
@@ -239,30 +267,11 @@ watch(
   { immediate: true },
 );
 const screenEl = useTemplateRef("screenEl");
+const rootEl = useTemplateRef("rootEl");
 const stageEl = useTemplateRef("stageEl");
-const playAreaEl = useTemplateRef("playAreaEl");
-
-/**
- * Full screen takes the whole play area (stage, pad and strip) to the
- * monitor; the stage's fit below then scales the game to the largest
- * aspect-correct size. Browsers without element full screen (iPhone Safari)
- * get no button.
- */
-const canFullscreen = fullscreenSupported(document);
-const fullscreen = ref(false);
-function syncFullscreen() {
-  fullscreen.value = isFullscreen(document, playAreaEl.value);
-}
-function onFullscreen() {
-  const el = playAreaEl.value;
-  if (el) void toggleFullscreen(document, el);
-}
-onMounted(() => {
-  for (const name of FULLSCREEN_CHANGE_EVENTS) document.addEventListener(name, syncFullscreen);
-});
-onBeforeUnmount(() => {
-  for (const name of FULLSCREEN_CHANGE_EVENTS) document.removeEventListener(name, syncFullscreen);
-});
+const fullscreenLabel = computed(() =>
+  bridge.fullscreen.value ? "Exit full screen" : "Full screen",
+);
 
 /**
  * The desktop stage, in Play and in Create's centre column, fits the screen to
@@ -283,6 +292,8 @@ watch(layoutDragging, (dragging) => {
   const el = stageEl.value;
   if (!dragging && el) stageBox.value = { width: el.clientWidth, height: el.clientHeight };
 });
+/** Flat presentation (CRT Off or 2D fallback) outlines `.screen` instead of lighting CRT glass. */
+const flatScreen = computed(() => !gpuBackend.value || props.crtAmount <= 0);
 const stageStyle = computed(() => {
   const box = stageBox.value;
   if (props.touchControls || !box || box.width <= 0 || box.height <= 0) return undefined;
@@ -402,8 +413,6 @@ const keyPromptHint = computed(() => {
 
 watch(splitAt, () => presentation.repaint());
 
-/** Pointer type of the last screen press; the click event carries none. */
-let screenPointerType = "mouse";
 let amigaRightClickAt = -1000;
 
 const screenPresentation = computed(() => {
@@ -438,42 +447,25 @@ const amigaDialogOpen = computed(
   () =>
     screenPresentation.value === "amiga" && (state.modal === "save" || state.modal === "restore"),
 );
-let menuDrag = false;
-let movePending: { x: number; y: number } | null = null;
-let moveFrame = 0;
-let longPressTimer = 0;
-let longPressFired = false;
-const LONG_PRESS_MS = 500;
-/** Rows 0..10 are the title bar; a long press there opens the strip on touch. */
-const TITLE_BAR_BOTTOM = 10;
 
-function clearLongPress(): void {
-  if (longPressTimer) window.clearTimeout(longPressTimer);
-  longPressTimer = 0;
+let pointerState = createScreenPointerState();
+let longPressTimer: { id: number; handle: number } | null = null;
+const screenMoveTask = frameTask();
+
+function clearLongPressTimer(timerId?: number): void {
+  if (longPressTimer === null) return;
+  if (timerId !== undefined && longPressTimer.id !== timerId) return;
+  window.clearTimeout(longPressTimer.handle);
+  longPressTimer = null;
 }
 
-/**
- * Pointer moves record only the latest client position; the canvas rect read
- * and the frame mapping run once per animation frame, like every other drag.
- */
-function queueScreenMove(clientX: number, clientY: number): void {
-  movePending = { x: clientX, y: clientY };
-  if (moveFrame) return;
-  moveFrame = window.requestAnimationFrame(() => {
-    moveFrame = 0;
-    const pending = movePending;
-    movePending = null;
-    if (!pending) return;
-    if (menuDrag) {
-      const point = menuPoint(pending.x, pending.y);
-      if (point) sendMenu("move", point.x, point.y);
-      return;
-    }
-    if (longPressTimer) {
-      const point = screenFramePoint(pending.x, pending.y);
-      if (!point || point.y > TITLE_BAR_BOTTOM) clearLongPress();
-    }
-  });
+function pointerContext(): ScreenPointerContext {
+  return {
+    inspectorDocked: Boolean(props.inspectorDocked),
+    presentation: screenPresentation.value,
+    amigaMenuReady: amigaMenuReady.value,
+    amigaMenuOpen: amigaMenuOpen.value,
+  };
 }
 
 /** A pointer position clamped onto the frame, as Intuition clamps its pointer to the screen edge. */
@@ -488,105 +480,162 @@ function menuPoint(clientX: number, clientY: number): { x: number; y: number } |
   );
 }
 
-/**
- * The right button's owner for its whole gesture: Create's room actions
- * while Create is on stage, Intuition's strip while the game offers one, the
- * game's own double-click word once the strip is withdrawn — and the
- * browser's own menu on a non-Amiga Play. The mode decides, not the lazily
- * mounted workspace: Create owns the button from the moment it is on stage.
- */
-type RightButtonOwner = "create" | "strip" | "game" | "browser" | "cancelled";
-function currentRightButtonOwner(): RightButtonOwner {
-  if (props.inspectorDocked) return "create";
-  if (screenPresentation.value !== "amiga") return "browser";
-  // Intuition owns the right button while the strip can open or is open;
-  // the double-click word belongs to the game only when the verify fails.
-  return amigaMenuReady.value || amigaMenuOpen.value || menuDrag ? "strip" : "game";
+function applyPointerEffects(effects: readonly ScreenPointerEffect[], ev?: Event): void {
+  for (const effect of effects) {
+    if (effect.type === "preventDefault") {
+      ev?.preventDefault();
+    } else if (effect.type === "capturePointer") {
+      try {
+        screenEl.value?.setPointerCapture(effect.pointerId);
+      } catch {
+        /* No active pointer. */
+      }
+    } else if (effect.type === "releasePointer") {
+      try {
+        screenEl.value?.releasePointerCapture(effect.pointerId);
+      } catch {
+        /* Capture already gone. */
+      }
+    } else if (effect.type === "cancelMoveFrame") {
+      screenMoveTask.cancel();
+    } else if (effect.type === "startLongPress") {
+      clearLongPressTimer();
+      const timerId = effect.timerId;
+      const handle = window.setTimeout(() => {
+        if (longPressTimer?.id === timerId) longPressTimer = null;
+        // Flush any frame-coalesced pointermove before evaluating long-press expiry.
+        screenMoveTask.flush();
+        const next = screenPointerLongPressTimeout(pointerState, timerId, amigaMenuReady.value);
+        pointerState = next.state;
+        applyPointerEffects(next.effects);
+      }, effect.delayMs);
+      longPressTimer = { id: timerId, handle };
+    } else if (effect.type === "cancelLongPress") {
+      clearLongPressTimer(effect.timerId);
+    } else if (effect.type === "menuOpen") {
+      sendMenu("open", effect.x, effect.y);
+    } else if (effect.type === "menuOpenSticky") {
+      sendMenu("open", effect.x, effect.y, true);
+    } else if (effect.type === "menuRelease") {
+      const point = menuPoint(effect.clientX, effect.clientY);
+      sendMenu("release", point?.x ?? -1, point?.y ?? -1);
+    } else if (effect.type === "menuCancel") {
+      sendMenu("cancel", 0, 0);
+    } else if (effect.type === "openCreateRoomMenu") {
+      const room = engine.roomMap?.currentRoom.value ?? null;
+      if (room !== null) gameRoomMenu.value = { x: effect.clientX, y: effect.clientY, room };
+    } else if (effect.type === "clearCreateRoomMenu") {
+      gameRoomMenu.value = undefined;
+    } else if (effect.type === "amigaRightButton") {
+      if (ev instanceof MouseEvent) onAmigaRightButton(ev);
+    } else if (effect.type === "tap") {
+      handleScreenTap(effect);
+    }
+  }
 }
-/** The owner the last right press recorded; contextmenu honours it even after the release. */
-let rightButtonOwner: RightButtonOwner | null = null;
 
 function onScreenPointerDown(ev: PointerEvent): void {
-  screenPointerType = ev.pointerType;
-  // One owner per gesture, settled at the press: contextmenu arrives after
-  // the release on Windows, and a mode switch mid-gesture must not hand the
-  // same press to two owners.
-  if (ev.button === 2) rightButtonOwner = currentRightButtonOwner();
-  // While Create is on stage the press stays theirs; only Play's native
-  // path may open the strip and capture the pointer.
+  const ctx = pointerContext();
+  const dragPoint =
+    ev.button === 2 && ev.pointerType === "mouse" && !ctx.inspectorDocked && ctx.amigaMenuReady
+      ? menuPoint(ev.clientX, ev.clientY)
+      : null;
+  let titleBarPoint: { x: number; y: number } | null = null;
   if (
-    ev.button === 2 &&
-    ev.pointerType === "mouse" &&
-    rightButtonOwner === "strip" &&
-    amigaMenuReady.value
+    ev.button === 0 &&
+    ev.pointerType !== "mouse" &&
+    ev.isPrimary &&
+    ctx.amigaMenuReady &&
+    !ctx.amigaMenuOpen
   ) {
-    const point = menuPoint(ev.clientX, ev.clientY);
-    if (!point) return;
-    ev.preventDefault();
-    menuDrag = true;
-    try {
-      (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
-    } catch {
-      /* No active pointer. */
-    }
-    sendMenu("open", point.x, point.y);
-    return;
-  }
-  clearLongPress();
-  longPressFired = false;
-  if (ev.pointerType !== "mouse" && ev.isPrimary && amigaMenuReady.value) {
     const point = screenFramePoint(ev.clientX, ev.clientY);
-    if (!point || point.y > TITLE_BAR_BOTTOM) return;
-    longPressTimer = window.setTimeout(() => {
-      longPressTimer = 0;
-      // A pause or an opened sheet since the press revoked the strip.
-      if (!amigaMenuReady.value) return;
-      longPressFired = true;
-      sendMenu("open", point.x, point.y, true);
-    }, LONG_PRESS_MS);
+    if (point !== null && point.y <= TITLE_BAR_BOTTOM) titleBarPoint = point;
   }
+  const next = screenPointerDown(
+    pointerState,
+    {
+      pointerId: ev.pointerId,
+      pointerType: ev.pointerType,
+      button: ev.button,
+      isPrimary: ev.isPrimary,
+      clientX: ev.clientX,
+      clientY: ev.clientY,
+      titleBarPoint,
+      menuPoint: dragPoint,
+    },
+    ctx,
+  );
+  pointerState = next.state;
+  applyPointerEffects(next.effects, ev);
 }
 
 function onScreenPointerMove(ev: PointerEvent): void {
   presentation.onScreenPointerMove(ev);
-  if (menuDrag || (longPressTimer !== 0 && ev.pointerType !== "mouse"))
-    queueScreenMove(ev.clientX, ev.clientY);
+  const role = screenPointerMoveRole(pointerState, ev.pointerId);
+  if (role === "none") return;
+  const { pointerId, clientX, clientY } = ev;
+  screenMoveTask.schedule(() => {
+    const currentRole = screenPointerMoveRole(pointerState, pointerId);
+    if (currentRole === "menu-drag") {
+      const point = menuPoint(clientX, clientY);
+      if (point) sendMenu("move", point.x, point.y);
+    } else if (currentRole === "long-press") {
+      const point = screenFramePoint(clientX, clientY);
+      const next = screenPointerLongPressMoved(
+        pointerState,
+        pointerId,
+        point !== null && point.y <= TITLE_BAR_BOTTOM,
+      );
+      pointerState = next.state;
+      applyPointerEffects(next.effects);
+    }
+  });
 }
 
 function onScreenPointerUp(ev: PointerEvent): void {
-  clearLongPress();
-  if (!menuDrag || ev.button !== 2) return;
-  menuDrag = false;
-  movePending = null;
-  try {
-    (ev.currentTarget as HTMLElement).releasePointerCapture(ev.pointerId);
-  } catch {
-    /* Capture already gone. */
-  }
-  const point = menuPoint(ev.clientX, ev.clientY);
-  sendMenu("release", point?.x ?? -1, point?.y ?? -1);
+  const next = screenPointerUp(pointerState, {
+    pointerId: ev.pointerId,
+    button: ev.button,
+    clientX: ev.clientX,
+    clientY: ev.clientY,
+  });
+  pointerState = next.state;
+  applyPointerEffects(next.effects, ev);
 }
 
-function onScreenPointerCancel(): void {
-  clearLongPress();
-  if (!menuDrag) return;
-  menuDrag = false;
-  movePending = null;
-  sendMenu("cancel", 0, 0);
+function onScreenPointerCancel(ev: PointerEvent): void {
+  const next = screenPointerCancel(pointerState, ev.pointerId);
+  pointerState = next.state;
+  applyPointerEffects(next.effects, ev);
+}
+
+function onScreenPointerLostCapture(ev: PointerEvent): void {
+  const next = screenPointerLostCapture(pointerState, ev.pointerId);
+  pointerState = next.state;
+  applyPointerEffects(next.effects, ev);
+}
+
+/** Retire an uncaptured active pointer whose release or cancel landed outside `.screen`. */
+function onWindowPointerEnd(ev: PointerEvent): void {
+  if (pointerState.active === null || pointerState.active.pointerId !== ev.pointerId) return;
+  const next = screenPointerCancel(pointerState, ev.pointerId);
+  pointerState = next.state;
+  applyPointerEffects(next.effects, ev);
+}
+
+function resetScreenPointer(): void {
+  const next = screenPointerCancel(pointerState);
+  pointerState = next.state;
+  applyPointerEffects(next.effects);
 }
 
 // A mode switch under a held button ends the gesture its old owner started.
 watch(
   () => props.inspectorDocked,
   (docked) => {
-    onScreenPointerCancel();
-    // A room menu asked for before Create's workspace mounted leaves with it.
-    if (!docked) {
-      gameRoomMenu.value = undefined;
-      // Keep consuming a delayed contextmenu, but retire the room action
-      // even if Create returns before that old gesture finishes.
-      if (rightButtonOwner === "create") rightButtonOwner = "cancelled";
-    }
+    const next = screenPointerModeChange(pointerState, Boolean(docked));
+    pointerState = next.state;
+    applyPointerEffects(next.effects);
   },
 );
 
@@ -599,28 +648,13 @@ function onTouchMenu(): void {
 
 /** Right-click offers the current room's actions while Create is on stage; Amiga Play gets its right button. */
 function onScreenContextMenu(ev: MouseEvent): void {
-  // The press's owner answers one contextmenu, for its own button only: a
-  // keyboard or long-press contextmenu (button 0) asks the mode on stage.
-  const pressed = rightButtonOwner;
-  rightButtonOwner = null;
-  const owner = ev.button === 2 && pressed !== null ? pressed : currentRightButtonOwner();
-  if (owner === "cancelled") {
-    ev.preventDefault();
-    return;
-  }
-  if (owner === "create") {
-    // Create's menu answers the press even with no room under it, and the
-    // browser's own menu never opens over the game.
-    ev.preventDefault();
-    const room = engine.roomMap?.currentRoom.value ?? null;
-    if (room !== null) gameRoomMenu.value = { x: ev.clientX, y: ev.clientY, room };
-    return;
-  }
-  if (owner === "strip") {
-    ev.preventDefault();
-    return;
-  }
-  if (owner === "game") onAmigaRightButton(ev);
+  const next = screenPointerContextMenu(
+    pointerState,
+    { button: ev.button, clientX: ev.clientX, clientY: ev.clientY },
+    pointerContext(),
+  );
+  pointerState = next.state;
+  applyPointerEffects(next.effects, ev);
 }
 
 /**
@@ -651,16 +685,29 @@ function onAmigaRightButton(ev: MouseEvent): void {
 
 function onScreenClick(ev: MouseEvent): void {
   resumeAudio();
+  const pointerEv = ev as MouseEvent & { pointerId?: number; pointerType?: string };
+  const next = screenPointerClick(pointerState, {
+    button: ev.button,
+    clientX: ev.clientX,
+    clientY: ev.clientY,
+    pointerId: typeof pointerEv.pointerId === "number" ? pointerEv.pointerId : undefined,
+    pointerType: typeof pointerEv.pointerType === "string" ? pointerEv.pointerType : undefined,
+  });
+  pointerState = next.state;
+  applyPointerEffects(next.effects, ev);
+}
+
+function handleScreenTap(tap: {
+  readonly pointerType: string;
+  readonly button: number;
+  readonly clientX: number;
+  readonly clientY: number;
+}): void {
   if (state.phase !== "running") return;
   // The tape is a recording — screen clicks can't interact with it.
   if (state.historyView.active) return;
-  // The release that ended a long press opened the strip; it is not a tap on it.
-  if (longPressFired) {
-    longPressFired = false;
-    return;
-  }
-  if (amigaMenuOpen.value && ev.button === 0 && !state.walkthrough.active) {
-    const point = screenFramePoint(ev.clientX, ev.clientY);
+  if (amigaMenuOpen.value && tap.button === 0 && !state.walkthrough.active) {
+    const point = screenFramePoint(tap.clientX, tap.clientY);
     if (point) sendMenu("tap", point.x, point.y);
     return;
   }
@@ -674,7 +721,8 @@ function onScreenClick(ev: MouseEvent): void {
   if (state.prompt) {
     // The Amiga describe window's Cancel gadget stays clickable under the
     // description prompt; the worker decides whether the click hit it.
-    if (amigaDialogOpen.value && state.prompt.kind === "saveDescription") sendScreenClick(ev);
+    if (amigaDialogOpen.value && state.prompt.kind === "saveDescription")
+      sendScreenClick(tap.clientX, tap.clientY);
     inputEl.value?.focus({ preventScroll: true });
     return;
   }
@@ -684,14 +732,15 @@ function onScreenClick(ev: MouseEvent): void {
   // focusing the window could skip a screen, acknowledge a modal, or submit a
   // half-typed command. The pointer type decides, not the touch-controls
   // mode: `any-pointer: coarse` also matches hybrid laptops with a mouse.
-  if (props.touchControls && screenPointerType !== "mouse") {
+  if (tap.pointerType !== "mouse") {
     if (state.modal !== null) {
       // The tap's screen pixel lets the worker select an Amiga confirmation
       // gadget (Restart / Cancel, Quit / Continue) under it, or a save
       // dialog's OK / Cancel gadget or slot line.
-      if (amigaDialogOpen.value) sendScreenClick(ev);
-      else if (state.modal !== "save" && state.modal !== "restore")
-        dismissModal(screenFramePoint(ev.clientX, ev.clientY) ?? undefined);
+      if (amigaDialogOpen.value) sendScreenClick(tap.clientX, tap.clientY);
+      else if (props.touchControls && state.modal !== "save" && state.modal !== "restore")
+        dismissModal(screenFramePoint(tap.clientX, tap.clientY) ?? undefined);
+      if (!props.touchControls) inputEl.value?.focus({ preventScroll: true });
       return;
     }
     if (
@@ -701,25 +750,29 @@ function onScreenClick(ev: MouseEvent): void {
       !state.textMode &&
       !hasKeyPrompt.value
     ) {
-      sendScreenClick(ev);
+      sendScreenClick(tap.clientX, tap.clientY);
+      if (!props.touchControls) inputEl.value?.focus({ preventScroll: true });
       return;
     }
     if (screenClickWalks()) {
-      sendScreenWalkClick(ev);
+      sendScreenWalkClick(tap.clientX, tap.clientY);
+      if (!props.touchControls) inputEl.value?.focus({ preventScroll: true });
       return;
     }
-    // A tap is Enter, which wakes have.key() on title screens and prompts —
-    // or, on a "press any key" screen whose script maps Enter, the key the
-    // hint names instead.
-    sendKey(hasKeyPrompt.value ? (keyPromptKeys.value[0]?.[0] ?? AGI_KEY.ENTER) : AGI_KEY.ENTER);
+    if (props.touchControls) {
+      // A tap is Enter, which wakes have.key() on title screens and prompts —
+      // or, on a "press any key" screen whose script maps Enter, the key the
+      // hint names instead.
+      sendKey(hasKeyPrompt.value ? (keyPromptKeys.value[0]?.[0] ?? AGI_KEY.ENTER) : AGI_KEY.ENTER);
+      return;
+    }
+    inputEl.value?.focus({ preventScroll: true });
     return;
   }
   // A mouse click is also pointer input on Amiga and IIgs profiles, and walks
   // the hero on PC profiles with Click to walk on.
-  if (screenPointerType === "mouse") {
-    if (screenClickWalks()) sendScreenWalkClick(ev);
-    else sendScreenClick(ev);
-  }
+  if (screenClickWalks()) sendScreenWalkClick(tap.clientX, tap.clientY);
+  else sendScreenClick(tap.clientX, tap.clientY);
   inputEl.value?.focus({ preventScroll: true });
 }
 
@@ -731,6 +784,7 @@ function screenClickWalks(): boolean {
   return pcClickWalks(
     {
       clickMove: screenClickMove.value,
+      pcClickWalkReady: state.pcClickWalkReady,
       modalOpen: state.modal !== null,
       inputEnabled: state.inputEnabled,
       waitingForKey: state.waitingForKey,
@@ -770,7 +824,7 @@ function screenFramePoint(clientX: number, clientY: number): { x: number; y: num
  * confirmation window: the worker's engine decides what a click on an open
  * window or screen means (a gadget or window hit under it, or click-to-walk).
  */
-function sendScreenClick(ev: MouseEvent): void {
+function sendScreenClick(clientX: number, clientY: number): void {
   if (screenPresentation.value === "pc") return;
   if (state.walkthrough.active || state.paused || agentBlocksGame.value) return;
   if (
@@ -781,14 +835,14 @@ function sendScreenClick(ev: MouseEvent): void {
     !amigaDialogOpen.value
   )
     return;
-  const point = screenFramePoint(ev.clientX, ev.clientY);
+  const point = screenFramePoint(clientX, clientY);
   if (point) sendClick(point.x, point.y);
 }
 
 /** A click or tap that walks the hero in a PC game with Click to walk on. */
-function sendScreenWalkClick(ev: MouseEvent): void {
+function sendScreenWalkClick(clientX: number, clientY: number): void {
   if (state.walkthrough.active || state.paused || agentBlocksGame.value) return;
-  const point = screenFramePoint(ev.clientX, ev.clientY);
+  const point = screenFramePoint(clientX, clientY);
   if (point) sendClick(point.x, point.y);
 }
 
@@ -822,7 +876,7 @@ function claimGameFocus(): void {
 function triggerKey(code: number): void {
   resumeAudio();
   bridge.closeNavMenus();
-  movementKeys.flush();
+  movementDriver.flushPending();
   sendKey(code);
   if (!props.touchControls) inputEl.value?.focus({ preventScroll: true });
 }
@@ -1025,41 +1079,89 @@ function onVirtualKey(code: number): void {
   } else sendKey(code);
 }
 
+const movementRunActive = computed(
+  () =>
+    state.phase === "running" &&
+    !state.walkthrough.active &&
+    !state.historyView.active &&
+    !state.historyView.loading,
+);
+const movementInputOwned = computed(
+  () =>
+    movementRunActive.value &&
+    gameFocused.value &&
+    !state.paused &&
+    !state.otherTab &&
+    !agentBlocksGame.value &&
+    state.modal === null &&
+    state.prompt === null &&
+    !state.textMode &&
+    !state.waitingForKey,
+);
+
+const engineCycle = computed(() =>
+  Math.max(engine.currentCycle.value, presentation.lastFrame.value?.cycle ?? 0),
+);
+
 const arrowDiagonals = useArrowDiagonals();
-const movementKeys = createArrowChords({
-  send: (dir) => sendDirection(dir),
-  schedule: (run, ms) => setTimeout(run, ms),
-  cancel: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+
+const movementDriver = createMovementDriver({
+  isRunActive: () => movementRunActive.value,
+  isRunning: () => state.phase === "running",
+  isHoldToMove: () => state.holdToMove,
+  chordWindowMs: () => (arrowDiagonals.enabled.value && state.modal === null ? CHORD_WINDOW_MS : 0),
+  getCycle: () => engineCycle.value,
+  sendDirection: (dir) => sendDirection(dir, 0),
 });
-onBeforeUnmount(movementKeys.clear);
+
+watch(engineCycle, (cycle) => {
+  movementDriver.notifyCycle(cycle);
+});
+
+watch(
+  movementRunActive,
+  (active) => {
+    movementDriver.syncRunActive(active);
+  },
+  { flush: "sync" },
+);
+watch(
+  movementInputOwned,
+  (owned) => {
+    if (!owned) releaseMovement();
+  },
+  { flush: "sync" },
+);
 
 /** Movement-key half of the global keydown arbitration (App.vue calls in). */
 function movementKeyDown(ev: KeyboardEvent): boolean {
-  const dir = movementDirection(ev);
-  if (dir === undefined) {
-    movementKeys.flush();
+  if (!movementRunActive.value) {
+    if (movementDirection(ev) !== undefined) {
+      ev.preventDefault();
+      return true;
+    }
     return false;
   }
-  const physicalKey = ev.code && ev.code !== "Unidentified" ? ev.code : ev.key;
-  // Arrows steer an open menu or inventory one step at a time.
-  if (!ev.repeat)
-    movementKeys.press(physicalKey, dir, arrowDiagonals.enabled.value && state.modal === null);
+  if (!movementDriver.keyDown(ev)) {
+    movementDriver.flushPending();
+    return false;
+  }
   ev.preventDefault();
   return true;
 }
 
-/** The global keyup half: release the direction the key was holding. */
+/** The global keyup half: release or restore the held movement direction. */
 function movementKeyUp(ev: KeyboardEvent): void {
-  const physicalKey = ev.code && ev.code !== "Unidentified" ? ev.code : ev.key;
-  if (!movementKeys.release(physicalKey)) return;
-  if (state.phase === "running" && !state.walkthrough.active) {
-    sendDirection(0);
-    ev.preventDefault();
-  }
+  if (!movementDriver.keyUp(ev)) return;
+  if (movementRunActive.value) ev.preventDefault();
 }
 
 function releaseMovement(): void {
-  if (movementKeys.clear() && !state.walkthrough.active) sendDirection(0);
+  movementDriver.loseOwnership();
+}
+
+function flushPendingMovement(): void {
+  movementDriver.flushPending();
 }
 
 /**
@@ -1145,10 +1247,12 @@ function revealScreen(): void {
 }
 
 defineExpose({
+  rootEl,
   revealScreen,
   inputEl,
   focusInput,
   triggerKey,
+  flushPendingMovement,
   onPromptKey,
   onModalKey,
   movementKeyDown,
@@ -1162,7 +1266,7 @@ defineExpose({
 
 <template>
   <div
-    ref="playAreaEl"
+    ref="rootEl"
     class="play-area"
     :class="{
       'with-touch': touchControls && state.phase === 'running',
@@ -1178,7 +1282,7 @@ defineExpose({
           active: state.phase === 'running',
           'gpu-stage': !!gpuBackend,
           tube: !!gpuBackend && crtAmount > 0,
-          'flat-keys': !!gpuBackend && crtAmount <= 0 && gameFocused,
+          'flat-keys': flatScreen && gameFocused,
           shaking: shakeSurfaceStyle !== undefined,
           remixing: state.powerUp.open && state.powerUp.mode !== 'ask',
         }"
@@ -1189,7 +1293,7 @@ defineExpose({
         @pointermove="onScreenPointerMove"
         @pointerup="onScreenPointerUp"
         @pointercancel="onScreenPointerCancel"
-        @lostpointercapture="onScreenPointerCancel"
+        @lostpointercapture="onScreenPointerLostCapture"
       >
         <canvas
           v-show="!!gpuBackend"
@@ -1314,22 +1418,25 @@ defineExpose({
       <div class="play-hints">
         <!-- Phone browsers start sound only from a tap or key press. -->
         <span
-          v-if="state.soundLocked && !state.soundMuted"
+          v-if="state.soundLocked && !state.soundMuted && !state.paused"
           class="sound-hint"
           data-testid="sound-hint"
         >
           {{ touchControls ? "Tap for sound" : "Click or press a key for sound" }}
         </span>
         <UiButton
-          v-if="canFullscreen"
+          v-if="bridge.fullscreenSupported && !inspectorDocked"
           size="sm"
           variant="ghost"
           icon="expand"
+          class="fullscreen-button"
           data-testid="fullscreen"
+          :aria-label="fullscreenLabel"
+          :title="fullscreenLabel"
           @mousedown.prevent
-          @click="onFullscreen"
+          @click="bridge.toggleFullscreen()"
         >
-          {{ fullscreen ? "Exit full screen" : "Full screen" }}
+          {{ fullscreenLabel }}
         </UiButton>
         <div
           ref="keyHelpEl"
@@ -1433,11 +1540,6 @@ defineExpose({
   flex: 1 1 0;
   width: 100%;
   min-height: 0;
-}
-/* Full screen: the play area is the whole monitor, on the stage's black. */
-.play-area:fullscreen {
-  box-sizing: border-box;
-  background: var(--agi-0);
 }
 .stage {
   position: relative;
@@ -1633,11 +1735,23 @@ defineExpose({
   }
   .play-hints {
     flex-basis: 100%;
-    justify-content: center;
+    justify-content: flex-end;
+  }
+  .sound-hint {
+    margin-right: auto;
+  }
+  .key-help {
+    position: static;
   }
   .key-help-bubble {
-    right: auto;
-    left: 0;
+    right: var(--space-4);
+    left: var(--space-4);
+    width: auto;
+  }
+}
+@media (max-width: 520px) {
+  .play-hints {
+    gap: var(--space-2);
   }
 }
 
@@ -1655,9 +1769,8 @@ defineExpose({
   font-size: var(--text-lg);
 }
 /* The CRT lights its own glass while the game has the keyboard (AgiStage
-   setAttention). CRT Off keeps the picture exact, so the page draws the same
-   outline as the 2D fallback outside it. */
-.screen:not(.gpu-stage):has(.input-row input:focus),
+   setAttention). Flat screens (CRT Off and the 2D fallback) outline the
+   screen outside the picture instead. */
 .screen.flat-keys {
   outline: 2px solid var(--action-line);
   outline-offset: 3px;
