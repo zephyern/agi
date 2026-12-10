@@ -70,8 +70,10 @@ game to fill the monitor in browsers that allow full screen.
 Two arrows pressed together walk the diagonal, as Home, Page Up, Page Down and End do; **Settings →
 Advanced… → Arrow diagonals** turns that off. Mouse clicks walk the hero on the Amiga and IIgs, as
 the originals did. PC games get the same: a click or tap on the picture walks the hero to that spot
-and stops there, and an arrow key stops it sooner. The PC interpreters had no pointer, so
-**Settings → Advanced… → Click to walk** turns this off. Connected gamepads follow the game's own
+and stops there, and an arrow key stops it sooner. With it, a click or tap on the status line opens
+the game's menu, as Esc does. On the open menu, a click or tap picks a heading or item, and one
+anywhere else closes the menu. The PC interpreters had no pointer, so **Settings → Advanced… → Click to walk** turns
+both off. Connected gamepads follow the game's own
 joystick controls, and on a phone, **Keys** offers function, modified letter and fire-button keys.
 Amiga and IIgs games use their own palettes, fonts and status line. PC text uses this project's own
 8 × 8 font, a

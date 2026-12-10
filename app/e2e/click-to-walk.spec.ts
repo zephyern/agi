@@ -56,6 +56,50 @@ function clickGame(repeatPlayerControl = false, acceptInput = false, pacing = 0)
   return Buffer.from(buildZip(files));
 }
 
+/**
+ * The click game plus a menu the template's way: Esc → menu.input, and each
+ * item keyed to a function key, so the play UI knows Esc opens a menu. File
+ * is bar columns 1–4 with Hello at row 2, columns 1–5; Game is columns 6–9
+ * with Wave at row 2, columns 6–9 (one 8 × 8 cell per column and row).
+ */
+function menuGame(): Buffer {
+  const game = createContainer();
+  game.putResource(
+    "logic",
+    0,
+    assembleLogic(
+      `if (!isset(f200)) {
+         set(f200);
+         configure.screen(1, 22, 0);
+         load.pic(v250); draw.pic(v250); show.pic();
+         animate.obj(o0); load.view(0); set.view(o0, 0); position(o0, 20, 100);
+         assignn(v251, 1); step.size(o0, v251); step.time(o0, v251); draw(o0);
+         set.menu("File");
+         set.menu.item("Hello", 2);
+         set.menu("Game");
+         set.menu.item("Wave", 3);
+         submit.menu();
+         set.key(27, 0, 9);
+         set.key(0, 59, 2);
+         set.key(0, 60, 3);
+         set(f14);
+         status.line.on();
+         accept.input();
+       }
+       if (controller(c9)) { menu.input(); }
+       if (controller(c2)) { print("Hello there"); }
+       if (controller(c3)) { print("You wave"); }
+       return;`,
+      { dictionary: new Map() },
+    ).payload,
+  );
+  game.putResource("picture", 0, Uint8Array.of(0xff));
+  game.putResource("view", 0, solidView(4, 10));
+  game.putFile("WORDS.TOK", new Uint8Array(52));
+  const files = [...game.files].map(([name, data]) => ({ name, data }));
+  return Buffer.from(buildZip(files));
+}
+
 async function importClickGame(
   page: Page,
   name: string,
@@ -63,10 +107,14 @@ async function importClickGame(
   acceptInput = false,
   pacing = 0,
 ): Promise<void> {
+  await importZip(page, name, clickGame(repeatPlayerControl, acceptInput, pacing));
+}
+
+async function importZip(page: Page, name: string, buffer: Buffer): Promise<void> {
   await page.getByTestId("game-zip-input").setInputFiles({
     name: `${name}.zip`,
     mimeType: "application/zip",
-    buffer: clickGame(repeatPlayerControl, acceptInput, pacing),
+    buffer,
   });
 }
 
@@ -80,6 +128,11 @@ async function bootClickGame(
   pacing = 0,
 ): Promise<void> {
   await importClickGame(page, name, repeatPlayerControl, acceptInput, pacing);
+  await resumeImported(page, name, profile);
+}
+
+/** Confirm `profile` for the game just imported, resume it, and wait for ego at (20, 100). */
+async function resumeImported(page: Page, name: string, profile: string): Promise<void> {
   const picker = page.getByTestId("profile-picker-dialog");
   await expect(picker).toBeVisible();
   await page.getByTestId("profile-picker-select").selectOption(profile);
@@ -242,8 +295,100 @@ test("Settings → Advanced… → Click to walk persists across reload and togg
   expect((await textHook(page)).egoX).toBe(78);
 });
 
+// README "Click to walk": the same setting lets the pointer work a PC game's
+// menu. A click on the status line presses Esc, which this game binds to its
+// menu; a click on the open menu picks a heading or item, or closes it.
+async function bootMenuGame(page: Page, name: string, clickWalk: boolean): Promise<void> {
+  await isolateStorage(page);
+  await page.addInitScript((on) => {
+    localStorage.setItem("monotio_agi.crtAmount", "0");
+    if (on) localStorage.setItem("monotio_agi.clickWalk", "on");
+  }, clickWalk);
+  await page.goto("/");
+  await importZip(page, name, menuGame());
+  await resumeImported(page, name, "2.936");
+}
+
+const menuBar = async (page: Page) => (await textHook(page)).rows[0] ?? "";
+
+test("with Click to walk on, clicking the status line opens a PC game's menu and clicks choose from it", async ({
+  page,
+}) => {
+  await bootMenuGame(page, "menu-click-pc", true);
+  await expect.poll(() => menuBar(page)).toContain("Score:");
+
+  await clickFramePixel(page, 161, 3);
+  await expect.poll(async () => (await textHook(page)).modal).toBe("menu");
+  expect(await menuBar(page)).toContain(" File Game");
+
+  await clickFramePixel(page, 60, 3); // the Game heading
+  await expect.poll(async () => (await textHook(page)).rows[2] ?? "").toContain("Wave");
+
+  await clickFramePixel(page, 60, 19); // Wave
+  await expect.poll(async () => (await textHook(page)).modal).toBe("print");
+  expect((await textHook(page)).rows.join("\n")).toContain("You wave");
+  await page.screenshot({ path: test.info().outputPath("menu-chosen.png") });
+});
+
+test("with Click to walk on, a click off the open PC menu closes it without walking", async ({
+  page,
+}) => {
+  await bootMenuGame(page, "menu-click-pc-close", true);
+  await expect.poll(() => menuBar(page)).toContain("Score:");
+  await clickFramePixel(page, 161, 3);
+  await expect.poll(async () => (await textHook(page)).modal).toBe("menu");
+
+  await clickFramePixel(page, 161, 108);
+  await expect.poll(async () => (await textHook(page)).modal).toBe(null);
+  await waitForCycles(page, 3);
+  const after = await textHook(page);
+  expect([after.egoX, after.egoY]).toEqual([20, 100]);
+  expect(after.rows.join("\n")).not.toContain("You wave");
+  expect(after.rows.join("\n")).not.toContain("Hello there");
+});
+
+test("with Click to walk off, clicking the status line leaves a PC game's menu closed", async ({
+  page,
+}) => {
+  await bootMenuGame(page, "menu-click-pc-off", false);
+  await expect.poll(() => menuBar(page)).toContain("Score:");
+  await clickFramePixel(page, 161, 3);
+  await observe(page);
+  await waitForCycles(page, 3);
+  expect((await textHook(page)).modal).toBe(null);
+
+  await page.keyboard.press("Escape"); // the keyboard still opens it
+  await expect.poll(async () => (await textHook(page)).modal).toBe("menu");
+});
+
 test.describe("by touch", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("with Click to walk on, a tap on the status line opens a PC game's menu and a tap chooses an item @phone", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => localStorage.setItem("monotio_agi.touchControls", "on"));
+    await bootMenuGame(page, "menu-tap-pc", true);
+    await expect.poll(() => menuBar(page)).toContain("Score:");
+
+    await tapFramePixel(page, 161, 3);
+    await expect.poll(async () => (await textHook(page)).modal).toBe("menu");
+    await tapFramePixel(page, 20, 19); // Hello
+    await expect.poll(async () => (await textHook(page)).modal).toBe("print");
+    expect((await textHook(page)).rows.join("\n")).toContain("Hello there");
+  });
+
+  test("with Click to walk off, a tap on the status line is Enter and the menu stays closed @phone", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => localStorage.setItem("monotio_agi.touchControls", "on"));
+    await bootMenuGame(page, "menu-tap-pc-off", false);
+    await expect.poll(() => menuBar(page)).toContain("Score:");
+    await tapFramePixel(page, 161, 3);
+    await observe(page);
+    await waitForCycles(page, 3);
+    expect((await textHook(page)).modal).toBe(null);
+  });
 
   test("with Click to walk on, a tap walks ego to the spot on a PC profile, stops, and ignores status and prompt rows @phone", async ({
     page,

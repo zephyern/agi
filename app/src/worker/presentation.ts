@@ -55,6 +55,7 @@ export function createPresentation(ctx: WorkerContext) {
     const menuJson = frame.menu ? JSON.stringify(frame.menu) : "";
     const menuAvailable = ctx.run.engine.nativeMenuAvailable;
     const pcClickWalkReady = ctx.run.engine.pcClickWalkReady;
+    const pcMenuBarRow = ctx.run.engine.pcMenuBarRow;
     // Repeated display/trace opcodes can mark text dirty without changing a cell.
     // Sending those frames floods software GPU renderers and delays user input.
     let same =
@@ -67,6 +68,7 @@ export function createPresentation(ctx: WorkerContext) {
       ctx.run.presentation.lastMenuJson === menuJson &&
       ctx.run.presentation.lastMenuAvailable === menuAvailable &&
       ctx.run.presentation.lastPcClickWalkReady === pcClickWalkReady &&
+      ctx.run.presentation.lastPcMenuBarRow === pcMenuBarRow &&
       ctx.run.presentation.lastInputEnabled === ctx.run.engine.inputEnabled &&
       ctx.run.presentation.lastReleaseGate === ctx.run.engine.releaseGate &&
       objectsJson === ctx.run.presentation.lastObjectsJson &&
@@ -178,6 +180,7 @@ export function createPresentation(ctx: WorkerContext) {
     ctx.run.presentation.lastMenuJson = menuJson;
     ctx.run.presentation.lastMenuAvailable = menuAvailable;
     ctx.run.presentation.lastPcClickWalkReady = pcClickWalkReady;
+    ctx.run.presentation.lastPcMenuBarRow = pcMenuBarRow;
     ctx.run.presentation.lastInputEnabled = ctx.run.engine.inputEnabled;
     ctx.run.cycle.lastInputReady = ctx.run.cycle.initialLogicStarted;
     ctx.run.presentation.lastReleaseGate = ctx.run.engine.releaseGate;
@@ -198,6 +201,7 @@ export function createPresentation(ctx: WorkerContext) {
         ...(frame.menu ? { menu: frame.menu } : {}),
         menuAvailable,
         pcClickWalkReady,
+        pcMenuBarRow,
         modal,
         textMode: ctx.run.engine.textModeActive,
         inputEnabled: ctx.run.engine.inputEnabled,

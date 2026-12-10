@@ -3294,12 +3294,7 @@ export class Engine {
           return;
         }
         if (byte === AGI_KEY.ENTER) {
-          const heading = this.menu[this.menuHeading]!;
-          const item = heading.items[heading.current];
-          if (item && item.enabled) {
-            this.pendingController = item.id;
-            this.closeModal();
-          }
+          this.menuSelectCurrent();
         } else if (byte === AGI_KEY.ESCAPE) {
           this.closeModal();
         }
@@ -4166,6 +4161,18 @@ export class Engine {
     return true;
   }
 
+  /**
+   * Where the open heading's pulldown sits: a bordered box from row 1 whose
+   * items are `width` cells wide at row 2 + i, column `left + 1`.
+   */
+  private menuPulldownLayout(): { left: number; width: number } {
+    const heading = this.menu[this.menuHeading]!;
+    const width = heading.items.reduce((w, it) => Math.max(w, it.text.length), 1);
+    let left = this.menuColumns()[this.menuHeading]! - 1;
+    if (left + width + 1 > TEXT_COLS - 1) left = TEXT_COLS - 2 - width;
+    return { left, width };
+  }
+
   private drawMenu(): void {
     const m = this.modal;
     if (!m || m.kind !== "menu") return;
@@ -4177,9 +4184,7 @@ export class Engine {
       this.text.write(0, cols[i]!, h.title, i === this.menuHeading ? attr(15, 0) : bar);
     });
     const heading = this.menu[this.menuHeading]!;
-    const width = heading.items.reduce((w, it) => Math.max(w, it.text.length), 1);
-    let left = cols[this.menuHeading]! - 1;
-    if (left + width + 1 > TEXT_COLS - 1) left = TEXT_COLS - 2 - width;
+    const { left, width } = this.menuPulldownLayout();
     const box = { top: 1, left, rows: heading.items.length + 2, cols: width + 2 };
     drawWindow(
       this.text,
@@ -4192,6 +4197,72 @@ export class Engine {
       const a = i === heading.current ? attr(15, 0) : it.enabled ? bar : attr(8, 15);
       this.text.write(2 + i, left + 1, it.text.padEnd(width, " "), a);
     });
+  }
+
+  /** Enter on the menu: the current item, when enabled, becomes the next cycle's controller. */
+  private menuSelectCurrent(): boolean {
+    const heading = this.menu[this.menuHeading]!;
+    const item = heading.items[heading.current];
+    if (!item || !item.enabled) return false;
+    this.pendingController = item.id;
+    this.closeModal();
+    return true;
+  }
+
+  /**
+   * Host access, not original behavior (README, "Click to walk"): the text
+   * row of the PC status line while a click on it may press Esc for the
+   * game's menu, or null. The game must have submitted a menu with an
+   * enabled heading, and no window, menu or text screen may be up. Whether
+   * Esc then opens the menu stays the game's own decision (its set.key
+   * binding, f14 and allow.menu).
+   */
+  get pcMenuBarRow(): number | null {
+    if (this.profile.presentation !== "pc") return null;
+    if (!this.menuFinalized || !this.menu.some((h) => h.enabled)) return null;
+    if (this.terminated || this.stopLatch !== null || this.executionFault !== null) return null;
+    if (this.modalKind !== null || this.persistentWindow !== null) return null;
+    if (this.pendingInteraction !== null || this.textMode || !this.statusEnabled) return null;
+    return this.statusRow;
+  }
+
+  /**
+   * Host access, not original behavior (README, "Click to walk"): a click or
+   * tap at screen pixel (x, y) on the open PC menu. A heading on the bar
+   * switches to it; an enabled item is selected exactly as Enter selects it;
+   * anywhere off the bar and the pulldown closes the menu as Esc does. A
+   * disabled item, the bar between headings and the pulldown's border do
+   * nothing. True when the menu changed.
+   */
+  private pcMenuTap(x: number, y: number): boolean {
+    const m = this.modal;
+    if (!m || m.kind !== "menu" || m.native) return false;
+    if (x < 0 || y < 0) return false;
+    const row = y >> 3;
+    const col = x >> 3;
+    if (row === 0) {
+      const cols = this.menuColumns();
+      const index = this.menu.findIndex(
+        (h, i) => col >= cols[i]! && col < cols[i]! + h.title.length,
+      );
+      if (index < 0 || index === this.menuHeading || !this.menu[index]!.enabled) return false;
+      this.menuHeading = index;
+      this.drawMenu();
+      return true;
+    }
+    const heading = this.menu[this.menuHeading]!;
+    const { left, width } = this.menuPulldownLayout();
+    const insideBox = row <= heading.items.length + 2 && col >= left && col <= left + width + 1;
+    if (!insideBox) {
+      this.closeModal();
+      return true;
+    }
+    const index = row - 2;
+    if (index < 0 || index >= heading.items.length || col <= left || col > left + width)
+      return false;
+    if (!heading.items[index]!.enabled) return false;
+    heading.current = index;
+    return this.menuSelectCurrent();
   }
 
   private menuNavigate(value: number): void {
@@ -4369,7 +4440,8 @@ export class Engine {
       case "release":
         return this.nativeMenuRelease(x, y);
       case "tap":
-        return this.nativeMenuTap(x, y);
+        // The Amiga strip's tap, or else a tap on the open PC text menu.
+        return this.nativeMenuTap(x, y) || this.pcMenuTap(x, y);
       case "cancel":
         return this.nativeMenuCancel();
     }

@@ -15,7 +15,7 @@ workspace and an AI co-author, running in the browser.
 - **Resume.** Autosave picks up where you left off, beside the game's own Save and Restore.
 - **Adventure Department.** A three-room playable tutorial about how these games are made: repair a picture, wake an actor and sort out a clerk's Priority.
 - **CRT display and full screen.** Adjustable scanlines and curved glass down to **CRT: Off** for exact 320 × 200 pixels, original monitor proportions or square pixels, and a **Full screen** button under the game.
-- **Keyboard, mouse, touch and gamepads.** Two arrow keys pressed together walk diagonally (**Settings → Advanced… → Arrow diagonals**), clicking or tapping the picture walks the hero there on PC as well as Amiga and IIgs (**Settings → Advanced… → Click to walk**), connected gamepads follow joystick controls, and phone play offers an on-screen pad with function and modified keys plus first-tap sound unlock (playing through the iPhone silent switch).
+- **Keyboard, mouse, touch and gamepads.** Two arrow keys pressed together walk diagonally (**Settings → Advanced… → Arrow diagonals**), clicking or tapping the picture walks the hero there on PC as well as Amiga and IIgs, and on PC a click or tap on the status line opens the menu and picks its items (**Settings → Advanced… → Click to walk**), connected gamepads follow joystick controls, and phone play offers an on-screen pad with function and modified keys plus first-tap sound unlock (playing through the iPhone silent switch).
 
 ## Built against the original interpreters
 
