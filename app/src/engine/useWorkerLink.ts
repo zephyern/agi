@@ -367,6 +367,7 @@ export function useWorkerLink(options: WorkerLinkOptions) {
         state.holdToMove = msg.holdToMove;
         state.menuAvailable = msg.menuAvailable === true;
         state.pcClickWalkReady = msg.pcClickWalkReady === true;
+        state.pcMenuBarRow = typeof msg.pcMenuBarRow === "number" ? msg.pcMenuBarRow : null;
         publishText(msg.text, (msg.modal as ModalKind | null) ?? null, msg.textMode);
         latestFrame = {
           visual: msg.visual,

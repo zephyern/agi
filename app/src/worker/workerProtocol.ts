@@ -971,6 +971,11 @@ export type WorkerPresentation =
       menuAvailable?: boolean;
       /** A play-area click or tap on a PC profile can walk ego right now. */
       pcClickWalkReady?: boolean;
+      /**
+       * The text row of the PC status line while a click there may press Esc
+       * for the game's menu (Click to walk on); null or absent otherwise.
+       */
+      pcMenuBarRow?: number | null;
       modal: string | null;
       textMode: boolean;
       inputEnabled: boolean;

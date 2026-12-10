@@ -181,6 +181,8 @@ export interface EngineState {
   menuAvailable: boolean;
   /** A play-area click or tap on a PC profile can walk ego right now. */
   pcClickWalkReady: boolean;
+  /** The text row of the PC status line while a click there may press Esc for the menu, or null. */
+  pcMenuBarRow: number | null;
   waitingForKey: boolean;
   gameEdit: { text: string } | null;
   phase: "idle" | "loading" | "running" | "error";

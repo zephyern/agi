@@ -479,7 +479,10 @@ defineExpose({ toggle, close, open });
               :model-value="clickWalk"
               @update:model-value="setClickWalk"
             >
-              Click to walk<small>In a PC game, a click or tap on the picture walks there</small>
+              Click to walk<small
+                >In a PC game, a click or tap on the picture walks there, and on the top bar opens
+                the menu</small
+              >
             </UiSwitch>
           </div>
 

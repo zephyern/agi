@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import {
   CLICK_WALK_KEY,
   pcClickWalks,
+  pcMenuClick,
   useClickWalk,
   type ClickWalkMoment,
+  type PcMenuClickMoment,
 } from "../src/settings/clickWalk.ts";
 import { createSwitchSetting, readSwitch } from "../src/settings/switchSetting.ts";
 
@@ -124,4 +126,51 @@ test("useClickWalk and switch helpers keep working when localStorage is missing 
   assert.equal(singleton.enabled.value, false);
   singleton.setEnabled(true);
   assert.equal(singleton.enabled.value, true);
+});
+
+// Player-visible rule (README, "Click to walk"): the same setting lets the
+// pointer work a PC game's menu. A click or tap on the status line presses
+// Esc, and one on the open menu goes to the menu; turned off, PC menus answer
+// the keyboard only, as on the original interpreters.
+
+const menuReady: PcMenuClickMoment = {
+  presentation: "pc",
+  modal: null,
+  menuBarRow: 0,
+  escOpensMenu: true,
+  prompt: false,
+};
+const onStatusLine = { x: 100, y: 4 };
+const onPicture = { x: 100, y: 60 };
+
+test("a PC click on the status line presses Esc with Click to walk on and is left alone with it off", () => {
+  assert.equal(pcMenuClick(menuReady, true, onStatusLine), "pressEsc");
+  assert.equal(pcMenuClick(menuReady, false, onStatusLine), null);
+  assert.equal(pcMenuClick(menuReady, true, onPicture), null, "the picture stays click to walk");
+  assert.equal(
+    pcMenuClick({ ...menuReady, menuBarRow: 2 }, true, { x: 0, y: 17 }),
+    "pressEsc",
+    "the status line on another row",
+  );
+});
+
+test("an open PC menu takes every click, on and off it, with Click to walk on", () => {
+  const open = { ...menuReady, modal: "menu", menuBarRow: null };
+  assert.equal(pcMenuClick(open, true, onStatusLine), "menuTap");
+  assert.equal(pcMenuClick(open, true, onPicture), "menuTap");
+  assert.equal(pcMenuClick(open, false, onPicture), null);
+});
+
+test("no menu bar click without a status line, an Esc menu binding, or with a window, prompt or Amiga strip", () => {
+  for (const moment of [
+    { ...menuReady, menuBarRow: null },
+    { ...menuReady, escOpensMenu: false },
+    { ...menuReady, modal: "print" },
+    { ...menuReady, prompt: true },
+    { ...menuReady, presentation: "amiga" },
+    { ...menuReady, presentation: "amiga", modal: "menu" },
+    { ...menuReady, presentation: "iigs" },
+  ]) {
+    assert.equal(pcMenuClick(moment, true, onStatusLine), null, JSON.stringify(moment));
+  }
 });

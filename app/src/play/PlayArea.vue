@@ -62,7 +62,7 @@ import {
   type JoystickSample,
 } from "../../../src/runtime/keys.ts";
 import { GLYPH_CURSOR, TEXT_COLS } from "../../../src/runtime/textSurface.ts";
-import { pcClickWalks, useClickWalk } from "../settings/clickWalk.ts";
+import { pcClickWalks, pcMenuClick, useClickWalk } from "../settings/clickWalk.ts";
 
 const props = defineProps<{
   touchControls: boolean;
@@ -711,6 +711,7 @@ function handleScreenTap(tap: {
     if (point) sendMenu("tap", point.x, point.y);
     return;
   }
+  if (screenMenuClick(tap)) return;
   if (state.walkthrough.active) {
     if (advanceDialog()) return;
     if (state.walkthrough.status === "paused") {
@@ -774,6 +775,39 @@ function handleScreenTap(tap: {
   if (screenClickWalks()) sendScreenWalkClick(tap.clientX, tap.clientY);
   else sendScreenClick(tap.clientX, tap.clientY);
   inputEl.value?.focus({ preventScroll: true });
+}
+
+/**
+ * Settings → Advanced… → Click to walk also works a PC game's menu with the
+ * pointer (README, "Click to walk"): a click or tap on the status line presses
+ * Esc, and one on the open menu chooses a heading or item or closes it. True
+ * when the click went to the menu.
+ */
+function screenMenuClick(tap: {
+  readonly button: number;
+  readonly clientX: number;
+  readonly clientY: number;
+}): boolean {
+  if (tap.button !== 0 || state.walkthrough.active || state.paused || agentBlocksGame.value)
+    return false;
+  const point = screenFramePoint(tap.clientX, tap.clientY);
+  if (!point) return false;
+  const action = pcMenuClick(
+    {
+      presentation: screenPresentation.value,
+      modal: state.modal,
+      menuBarRow: state.pcMenuBarRow,
+      escOpensMenu: escOpensMenu.value,
+      prompt: state.prompt !== null,
+    },
+    clickWalk.enabled.value,
+    point,
+  );
+  if (action === null) return false;
+  if (action === "menuTap") sendMenu("tap", point.x, point.y);
+  else triggerKey(AGI_KEY.ESCAPE);
+  if (!props.touchControls) inputEl.value?.focus({ preventScroll: true });
+  return true;
 }
 
 /**

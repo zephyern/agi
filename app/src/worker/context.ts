@@ -257,6 +257,7 @@ interface PresentationState {
   lastMenuJson: string;
   lastMenuAvailable: boolean;
   lastPcClickWalkReady: boolean;
+  lastPcMenuBarRow: number | null;
   lastInputEnabled: boolean;
   lastReleaseGate: number;
   lastModal: string | null;

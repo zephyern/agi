@@ -637,6 +637,17 @@ repositioning, or scripted ego motion cancels the walk on every PC build. This
 is not original behavior: the app passes PC clicks only while **Settings →
 Advanced… → Click to walk** is on.
 
+The same setting lets the pointer work a PC game's text menu, also not
+original behavior. While the status line shows, the game has submitted a menu
+with an enabled heading, binds Esc to it, and no window, menu or text screen is
+up, a click on the status row presses Esc (`Engine.pcMenuBarRow`); the game's
+own `set.key` binding, f14 and `allow.menu` still decide whether the menu
+opens. On the open menu a click on a heading switches to it, a click on an
+enabled item selects it exactly as Enter does, and a click off the bar and the
+pulldown closes it as Esc does; a disabled item, the bar between headings and
+the pulldown border are ignored. These taps travel as recorded `menu` `tap`
+events, so history and tapes replay them.
+
 **Evidence:** [Original click-to-walk](#original-click-to-walk).
 
 ### Motion counters
